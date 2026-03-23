@@ -1,0 +1,523 @@
+import turtle, math, random
+
+# ============================================================================
+# SCREEN SETUP
+# Create the game window: 800x600 pixels, black background.
+# tracer(0) turns off automatic screen updates so we can control
+# when the screen refreshes (manual double-buffering for smooth animation).
+# ============================================================================
+screen = turtle.Screen()
+screen.setup(800, 600)
+screen.bgcolor("black")
+screen.tracer(0)
+
+WIDTH = 800
+HEIGHT = 600
+
+# ============================================================================
+# GAME STATE
+# We store mutable game state in single-element lists so that nested
+# functions can modify them without needing "global" (which Trinket
+# doesn't always handle well).
+#   score         - player's current score
+#   lives         - remaining lives (start with 3)
+#   level         - current difficulty level (more asteroids each level)
+#   game_over     - flag to stop gameplay and show game over screen
+#   invincible    - countdown timer (in frames) for post-respawn immunity
+#   shoot_cooldown - countdown timer between shots to prevent spamming
+# ============================================================================
+score = [0]
+lives = [3]
+level = [1]
+game_over = [False]
+invincible = [60]
+shoot_cooldown = [0]
+
+# ============================================================================
+# HUD (HEADS-UP DISPLAY)
+# Two invisible turtles used purely for writing text on screen:
+#   hud - displays score, lives, and level at the top-left
+#   msg - displays "GAME OVER" and restart instructions at center
+# ============================================================================
+hud = turtle.Turtle()
+hud.hideturtle()
+hud.penup()
+hud.color("white")
+
+msg = turtle.Turtle()
+msg.hideturtle()
+msg.penup()
+msg.color("red")
+
+
+def draw_hud():
+    """Clear and redraw the score/lives/level text each frame."""
+    hud.clear()
+    hud.goto(-380, 260)
+    hud.write("Score: " + str(score[0]) + "  Lives: " + str(lives[0]) + "  Level: " + str(level[0]), font=("Courier", 14, "bold"))
+
+
+def show_game_over():
+    """Display game over message and restart instructions."""
+    msg.goto(0, 20)
+    msg.write("GAME OVER", align="center", font=("Courier", 36, "bold"))
+    msg.goto(0, -20)
+    msg.color("grey")
+    msg.write("Press R to restart", align="center", font=("Courier", 16, "normal"))
+
+
+# ============================================================================
+# PLAYER SHIP
+# The only object that uses an actual Turtle shape (triangle).
+# It has custom velocity attributes (vx, vy) for momentum-based movement.
+# The ship starts at the center, pointing up (heading 90 degrees).
+# ============================================================================
+ship = turtle.Turtle()
+ship.penup()
+ship.shape("triangle")
+ship.color("cyan")
+ship.goto(0, 0)
+ship.setheading(90)
+ship.vx = 0
+ship.vy = 0
+
+
+# ============================================================================
+# SCREEN WRAPPING
+# When any object moves past one edge of the screen, it reappears on
+# the opposite side (classic Asteroids-style toroidal space).
+# wrap() works on Turtle objects (the ship), wrap_dict() works on
+# dictionary-based objects (asteroids, bullets, particles).
+# ============================================================================
+def wrap(t):
+    """Wrap a Turtle object around the screen edges."""
+    x = t.xcor()
+    y = t.ycor()
+    if x > WIDTH / 2:
+        t.setx(-WIDTH / 2)
+    elif x < -WIDTH / 2:
+        t.setx(WIDTH / 2)
+    if y > HEIGHT / 2:
+        t.sety(-HEIGHT / 2)
+    elif y < -HEIGHT / 2:
+        t.sety(HEIGHT / 2)
+
+
+def wrap_dict(a):
+    """Wrap a dictionary-based object around the screen edges."""
+    if a["x"] > WIDTH / 2:
+        a["x"] = -WIDTH / 2
+    elif a["x"] < -WIDTH / 2:
+        a["x"] = WIDTH / 2
+    if a["y"] > HEIGHT / 2:
+        a["y"] = -HEIGHT / 2
+    elif a["y"] < -HEIGHT / 2:
+        a["y"] = HEIGHT / 2
+
+
+# ============================================================================
+# OBJECT LISTS
+# All game objects (except the ship) are stored as dictionaries in lists.
+# This avoids creating Turtle objects for each one, which Trinket can't
+# resize. Instead, a single hidden "drawer" turtle renders them all
+# each frame using dot().
+# ============================================================================
+bullets = []
+asteroids = []
+particles = []
+
+# Single hidden turtle that draws all non-ship objects each frame
+drawer = turtle.Turtle()
+drawer.hideturtle()
+drawer.penup()
+
+
+# ============================================================================
+# BULLET CREATION
+# When the player presses shoot, a bullet dictionary is created with:
+#   x, y   - starting position (ship's current location)
+#   vx, vy - velocity in the direction the ship is facing
+#   life   - frame countdown before the bullet disappears
+# A cooldown prevents firing too rapidly.
+# ============================================================================
+def create_bullet():
+    """Spawn a bullet from the ship's nose in the direction it's facing."""
+    if game_over[0]:
+        return
+    if shoot_cooldown[0] > 0:
+        return
+    angle = math.radians(ship.heading())
+    b = {
+        "x": ship.xcor(),
+        "y": ship.ycor(),
+        "vx": math.cos(angle) * 8,
+        "vy": math.sin(angle) * 8,
+        "life": 50
+    }
+    bullets.append(b)
+    shoot_cooldown[0] = 8
+
+
+# ============================================================================
+# ASTEROID CREATION
+# Asteroids come in 3 sizes (3=large, 2=medium, 1=small).
+# New asteroids spawn from a random screen edge.
+# When split (by a bullet hit), they spawn at the destroyed asteroid's
+# position. Smaller asteroids move faster.
+#   size   - determines visual size and collision radius
+#   radius - collision radius (size * 15 pixels)
+#   vx, vy - random velocity; smaller = faster
+# ============================================================================
+def create_asteroid(x=None, y=None, size=3):
+    """Spawn an asteroid. If x/y are None, spawn from a random edge."""
+    a = {}
+    a["size"] = size
+    a["radius"] = size * 15
+
+    # If no position given, spawn from a random screen edge
+    if x is None:
+        edge = random.choice(["top", "bottom", "left", "right"])
+        if edge == "top":
+            a["x"] = random.randint(-380, 380)
+            a["y"] = 310
+        elif edge == "bottom":
+            a["x"] = random.randint(-380, 380)
+            a["y"] = -310
+        elif edge == "left":
+            a["x"] = -410
+            a["y"] = random.randint(-280, 280)
+        else:
+            a["x"] = 410
+            a["y"] = random.randint(-280, 280)
+    else:
+        # Spawn at a specific position (used when splitting)
+        a["x"] = x
+        a["y"] = y
+
+    # Smaller asteroids move faster: (4 - size) makes small ones quicker
+    speed = random.uniform(1, 3) * (4 - size) * 0.4
+    angle = random.uniform(0, 2 * math.pi)
+    a["vx"] = math.cos(angle) * speed
+    a["vy"] = math.sin(angle) * speed
+
+    asteroids.append(a)
+
+
+# ============================================================================
+# PARTICLE EFFECTS
+# Short-lived dots that spray outward from a point to create explosion
+# effects when an asteroid is destroyed or the ship is hit.
+#   life  - frame countdown before the particle disappears
+#   color - "yellow" for asteroid explosions, "red" for ship hits
+# ============================================================================
+def create_particles(x, y, col, count=6):
+    """Spawn explosion particles at (x, y) with a given color."""
+    for _ in range(count):
+        angle = random.uniform(0, 2 * math.pi)
+        speed = random.uniform(1, 4)
+        p = {
+            "x": x,
+            "y": y,
+            "vx": math.cos(angle) * speed,
+            "vy": math.sin(angle) * speed,
+            "life": random.randint(10, 25),
+            "color": col
+        }
+        particles.append(p)
+
+
+# ============================================================================
+# LEVEL SPAWNING
+# Each level spawns (3 + level number) asteroids from random edges.
+# Level 1 = 4 asteroids, level 2 = 5, etc.
+# ============================================================================
+def spawn_level():
+    """Spawn asteroids for the current level."""
+    for _ in range(3 + level[0]):
+        create_asteroid()
+
+
+# ============================================================================
+# COLLISION DETECTION
+# Simple circle-based collision: two objects collide if the distance
+# between their centers is less than the sum of their radii.
+# ============================================================================
+def dist(x1, y1, x2, y2):
+    """Calculate distance between two points."""
+    return math.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
+
+
+# ============================================================================
+# STAR FIELD BACKGROUND
+# 60 small white dots placed randomly and drawn once at startup.
+# These never move or change — they're just for atmosphere.
+# ============================================================================
+star_drawer = turtle.Turtle()
+star_drawer.hideturtle()
+star_drawer.penup()
+for _ in range(60):
+    sx = random.randint(-390, 390)
+    sy = random.randint(-290, 290)
+    star_drawer.goto(sx, sy)
+    star_drawer.dot(2, "white")
+
+
+# ============================================================================
+# KEYBOARD INPUT
+# Trinket's turtle only supports onkey() (fires once per key press),
+# not onkeypress/onkeyrelease (continuous hold). So each press rotates
+# the ship a fixed 15 degrees or adds a burst of thrust, rather than
+# smooth continuous input.
+#   Left/A  - rotate ship left 15 degrees
+#   Right/D - rotate ship right 15 degrees
+#   Up/W    - thrust forward (adds velocity in facing direction)
+#   Space   - fire a bullet
+#   R       - restart after game over
+# ============================================================================
+def press_left():
+    if not game_over[0]:
+        ship.left(15)
+
+
+def press_right():
+    if not game_over[0]:
+        ship.right(15)
+
+
+def press_thrust():
+    """Add a burst of velocity in the direction the ship is facing."""
+    if not game_over[0]:
+        angle = math.radians(ship.heading())
+        ship.vx = ship.vx + math.cos(angle) * 1.5
+        ship.vy = ship.vy + math.sin(angle) * 1.5
+
+
+def press_shoot():
+    create_bullet()
+
+
+# ============================================================================
+# RESTART
+# Resets all game state, clears all objects, repositions the ship,
+# and spawns a fresh set of asteroids.
+# ============================================================================
+def restart_game():
+    """Reset the game to its initial state."""
+    if not game_over[0]:
+        return
+    msg.clear()
+    score[0] = 0
+    lives[0] = 3
+    level[0] = 1
+    game_over[0] = False
+    invincible[0] = 60
+
+    ship.goto(0, 0)
+    ship.setheading(90)
+    ship.vx = 0
+    ship.vy = 0
+    ship.showturtle()
+
+    # Clear all object lists (del [:] works in Python 2)
+    del bullets[:]
+    del asteroids[:]
+    del particles[:]
+
+    spawn_level()
+
+
+# ============================================================================
+# BIND KEYS TO FUNCTIONS
+# screen.listen() tells the screen to start listening for key events.
+# Each onkey() call maps a key to a callback function.
+# ============================================================================
+screen.listen()
+screen.onkey(press_left, "Left")
+screen.onkey(press_right, "Right")
+screen.onkey(press_thrust, "Up")
+screen.onkey(press_left, "a")
+screen.onkey(press_right, "d")
+screen.onkey(press_thrust, "w")
+screen.onkey(press_shoot, "space")
+screen.onkey(restart_game, "r")
+
+# Spawn the first wave of asteroids
+spawn_level()
+
+
+# ============================================================================
+# RENDERING
+# Each frame, the drawer turtle clears its previous drawings and redraws
+# all asteroids (grey dots, sized by asteroid size), bullets (small yellow
+# dots), and particles (tiny colored dots) at their current positions.
+# ============================================================================
+def draw_objects():
+    """Redraw all non-ship objects using the drawer turtle's dot()."""
+    drawer.clear()
+
+    # Asteroids: grey dots, size 10/20/30 pixels for small/medium/large
+    for a in asteroids:
+        drawer.goto(a["x"], a["y"])
+        dot_size = a["size"] * 10
+        drawer.dot(dot_size, "grey")
+
+    # Bullets: small yellow dots
+    for b in bullets:
+        drawer.goto(b["x"], b["y"])
+        drawer.dot(6, "yellow")
+
+    # Particles: tiny dots in their assigned color
+    for p in particles:
+        drawer.goto(p["x"], p["y"])
+        drawer.dot(4, p["color"])
+
+
+# ============================================================================
+# MAIN GAME LOOP
+# Called every 30ms (~33 FPS) via screen.ontimer(). Each frame:
+#   1. Move the ship (apply velocity, friction, and screen wrapping)
+#   2. Handle invincibility blinking after respawn
+#   3. Decrease shoot cooldown
+#   4. Move all bullets, removing expired or off-screen ones
+#   5. Move all asteroids with screen wrapping
+#   6. Move all particles, removing expired ones
+#   7. Check bullet-asteroid collisions (destroy asteroid, split if big)
+#   8. Check ship-asteroid collisions (lose a life or game over)
+#   9. Check if all asteroids are destroyed (advance to next level)
+#  10. Redraw everything and schedule the next frame
+# ============================================================================
+def game_loop():
+
+    # --- GAME OVER STATE ---
+    # If game is over, only update remaining particles for the final
+    # explosion effect, then wait for player to press R.
+    if game_over[0]:
+        for p in particles[:]:
+            p["x"] = p["x"] + p["vx"]
+            p["y"] = p["y"] + p["vy"]
+            p["life"] = p["life"] - 1
+            if p["life"] <= 0:
+                particles.remove(p)
+        draw_objects()
+        screen.update()
+        screen.ontimer(game_loop, 30)
+        return
+
+    # --- 1. SHIP MOVEMENT ---
+    # Apply friction (0.99 multiplier slows the ship gradually)
+    # then move the ship by its velocity and wrap around edges.
+    ship.vx = ship.vx * 0.99
+    ship.vy = ship.vy * 0.99
+    ship.setx(ship.xcor() + ship.vx)
+    ship.sety(ship.ycor() + ship.vy)
+    wrap(ship)
+
+    # --- 2. INVINCIBILITY BLINK ---
+    # After respawning, the ship blinks for a short period to show
+    # it can't be hit. The blink alternates hideturtle/showturtle.
+    if invincible[0] > 0:
+        invincible[0] = invincible[0] - 1
+        if (invincible[0] // 3) % 2 == 0:
+            ship.hideturtle()
+        else:
+            ship.showturtle()
+    else:
+        ship.showturtle()
+
+    # --- 3. SHOOT COOLDOWN ---
+    # Counts down each frame; player can only fire when it reaches 0.
+    if shoot_cooldown[0] > 0:
+        shoot_cooldown[0] = shoot_cooldown[0] - 1
+
+    # --- 4. UPDATE BULLETS ---
+    # Move each bullet by its velocity. Remove if its life timer
+    # expires or it goes off-screen.
+    for b in bullets[:]:
+        b["x"] = b["x"] + b["vx"]
+        b["y"] = b["y"] + b["vy"]
+        b["life"] = b["life"] - 1
+        if b["life"] <= 0 or abs(b["x"]) > 420 or abs(b["y"]) > 320:
+            bullets.remove(b)
+
+    # --- 5. UPDATE ASTEROIDS ---
+    # Move each asteroid and wrap it around the screen.
+    for a in asteroids:
+        a["x"] = a["x"] + a["vx"]
+        a["y"] = a["y"] + a["vy"]
+        wrap_dict(a)
+
+    # --- 6. UPDATE PARTICLES ---
+    # Move each particle and remove it when its life expires.
+    for p in particles[:]:
+        p["x"] = p["x"] + p["vx"]
+        p["y"] = p["y"] + p["vy"]
+        p["life"] = p["life"] - 1
+        if p["life"] <= 0:
+            particles.remove(p)
+
+    # --- 7. BULLET-ASTEROID COLLISIONS ---
+    # If a bullet is close enough to an asteroid (distance < radius):
+    #   - Create yellow explosion particles
+    #   - Add points (smaller asteroids = more points)
+    #   - Split the asteroid into 2 smaller ones (if size > 1)
+    #   - Remove both the bullet and the asteroid
+    for b in bullets[:]:
+        for a in asteroids[:]:
+            if dist(b["x"], b["y"], a["x"], a["y"]) < a["radius"]:
+                create_particles(a["x"], a["y"], "yellow")
+                score[0] = score[0] + (4 - a["size"]) * 100
+
+                if a["size"] > 1:
+                    create_asteroid(a["x"], a["y"], a["size"] - 1)
+                    create_asteroid(a["x"], a["y"], a["size"] - 1)
+
+                asteroids.remove(a)
+                if b in bullets:
+                    bullets.remove(b)
+                break
+
+    # --- 8. SHIP-ASTEROID COLLISIONS ---
+    # Only checked when not invincible. If the ship touches an asteroid:
+    #   - Create red explosion particles
+    #   - Lose a life
+    #   - If no lives left: game over
+    #   - Otherwise: respawn at center with brief invincibility
+    if invincible[0] <= 0:
+        for a in asteroids:
+            if dist(ship.xcor(), ship.ycor(), a["x"], a["y"]) < a["radius"] + 15:
+                create_particles(ship.xcor(), ship.ycor(), "red", 10)
+                lives[0] = lives[0] - 1
+                if lives[0] <= 0:
+                    game_over[0] = True
+                    ship.hideturtle()
+                    show_game_over()
+                else:
+                    ship.goto(0, 0)
+                    ship.setheading(90)
+                    ship.vx = 0
+                    ship.vy = 0
+                    invincible[0] = 60
+                break
+
+    # --- 9. NEXT LEVEL ---
+    # When all asteroids are destroyed, advance to the next level
+    # (which spawns more asteroids) and give brief invincibility.
+    if len(asteroids) == 0 and not game_over[0]:
+        level[0] = level[0] + 1
+        invincible[0] = 60
+        spawn_level()
+
+    # --- 10. DRAW AND SCHEDULE NEXT FRAME ---
+    draw_objects()
+    draw_hud()
+    screen.update()
+    screen.ontimer(game_loop, 30)
+
+
+# ============================================================================
+# START THE GAME
+# Kick off the first frame of the game loop, then enter Turtle's
+# mainloop which keeps the window open and listens for events.
+# ============================================================================
+game_loop()  
+screen.mainloop()
